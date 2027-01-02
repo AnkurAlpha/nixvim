@@ -1,0 +1,61 @@
+name: FIMLoom review audit
+
+on:
+  push:
+    branches: [audit/fimloom-review-20270102]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+        with:
+          enable_kvm: false
+          set_as_trusted_user: false
+      - name: Restore exact proposed source tree
+        run: |
+          git rm -q .github/workflows/fimloom-review-audit.yml
+          test "$(git write-tree)" = "4937346e3b7186d5401c9afa0fe530ad45f0cc87"
+      - name: Check Nixvim dependency options
+        run: |
+          nix eval --accept-flake-config --impure --expr '
+          let
+            f = builtins.getFlake (toString ./.);
+            pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
+            mk = module: (f.lib.evalNixvim {
+              system = "x86_64-linux";
+              modules = [ module ];
+            }).config;
+            enabled = mk { plugins.fimloom.enable = true; };
+            disabled = mk { plugins.fimloom.enable = false; };
+            noCurl = mk {
+              plugins.fimloom.enable = true;
+              dependencies.curl.enable = false;
+            };
+            custom = pkgs.writeShellScriptBin "curl" "exit 0";
+            overridden = mk {
+              plugins.fimloom.enable = true;
+              dependencies.curl.package = custom;
+            };
+          in
+            assert enabled.dependencies.curl.enable;
+            assert !disabled.dependencies.curl.enable;
+            assert !noCurl.dependencies.curl.enable;
+            assert builtins.any (pkg: pkg.drvPath == custom.drvPath) overridden.extraPackages;
+            assert enabled.plugins.fimloom.package.drvPath == pkgs.vimPlugins.fimloom-nvim.drvPath;
+            true
+          '
+      - name: Run parsing, formatting, and integration checks
+        run: |
+          nix build --no-link --print-build-logs --show-trace --keep-going --accept-flake-config --no-update-lock-file \
+            '.#checks.x86_64-linux.parseNix' \
+            '.#checks.x86_64-linux.parseLix' \
+            '.#checks.x86_64-linux.treefmt' \
+            '.#checks.x86_64-linux.tests.entries.plugins-by-name-fimloom'
